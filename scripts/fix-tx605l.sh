@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# fix-tx605l.sh v4 — idempotent fixes for Lenovo ThinkPad X1 Tablet (TX605L)
+# fix-tx605l.sh v5 — idempotent fixes for Lenovo ThinkPad X1 Tablet (TX605L)
 # running Ubuntu Touch (Halium) + Waydroid.
 #
 # UT storage reality on this port:
@@ -24,6 +24,8 @@
 #         every 5s until the waydroid session is RUNNING.
 #   3. (Bonus) kernel log flooded with ~1000 perm_denied/sec
 #      (waydroid binder devnode spam) -> printk/devnode audit burst raised.
+#   4. SSH server (sshd) on port 22: host keys persistent, pubkey login for
+#      'phablet' (password logins reset on reboot — use SSH keys).
 #
 # Usage on the tablet (idempotent — run as often as you like; UT has no curl):
 #   wget -O fix-tx605l.sh https://gist.githubusercontent.com/JockeJarre/87b1f7375d87ccccb4d919415d1f43c0/raw/fix-tx605l.sh
@@ -384,6 +386,61 @@ x /proc/sys/dev/pty/tty-gid \"0 0 0 999999\"; true'
 WantedBy=multi-user.target"
 
 apply_kernel_tuning
+
+# ---------------------------------------------------------------- 4. ssh ---
+if [ -x /usr/sbin/sshd ]; then
+    # host keys in a persistent, phablet-writable prefix (ssh-keygen -A
+    # places keys under <prefix>/etc/ssh)
+    mkdir -p "$PREFIX/ssh/etc/ssh"
+    ssh-keygen -A -f "$PREFIX/ssh" >/dev/null 2>&1
+    cat > "$PREFIX/ssh/sshd_config" <<EOF
+Port 22
+ListenAddress 0.0.0.0
+HostKey $PREFIX/ssh/etc/ssh/ssh_host_ed25519_key
+HostKey $PREFIX/ssh/etc/ssh/ssh_host_rsa_key
+PermitRootLogin no
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+PasswordAuthentication yes
+UsePAM no
+X11Forwarding no
+PrintMotd no
+EOF
+    mkdir -p "$PHABLET_HOME/.ssh"
+    touch "$PHABLET_HOME/.ssh/authorized_keys"
+    chmod 700 "$PHABLET_HOME/.ssh"
+    chmod 600 "$PHABLET_HOME/.ssh/authorized_keys"
+    chown -R "$PHABLET_USER:$PHABLET_USER" "$PHABLET_HOME/.ssh" 2>/dev/null
+
+    mk_unit tx605l-ssh.service "[Unit]
+Description=TX605L: sshd
+After=network.target
+
+[Service]
+Type=simple
+ExecStartPre=/bin/sh -c 'mkdir -p /run/sshd; chmod 0755 /run/sshd'
+ExecStart=/usr/sbin/sshd -D -e -f $PREFIX/ssh/sshd_config
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target"
+
+    systemctl daemon-reload
+    if systemctl restart tx605l-ssh.service 2>/dev/null && \
+       systemctl is-active --quiet tx605l-ssh.service 2>/dev/null; then
+        log "sshd running on port 22"
+    else
+        log "sshd unit installed (will start at boot; /etc overlay — re-run this script after reboot/update)"
+    fi
+    log "login: ssh $PHABLET_USER@<tablet-ip>"
+    log "  one-time: set a password on the tablet with 'passwd', then from your PC:"
+    log "    ssh-copy-id -i ~/.ssh/id_ed25519.pub $PHABLET_USER@<tablet-ip>"
+    log "  keys in ~/.ssh/authorized_keys survive reboots; passwords do not."
+else
+    log "NOTE: /usr/sbin/sshd not present in this image — SSH support skipped."
+    log "      Check: ls /usr/sbin/*ssh*  (read-only rootfs = cannot apt-install)"
+fi
 
 systemctl daemon-reload
 systemctl restart tx605l-waydroid-fullscreen.service 2>/dev/null \

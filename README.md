@@ -34,6 +34,39 @@ sudo SCREEN_W=2736 SCREEN_H=1824 WM_DENSITY=320 bash fix-tx605l.sh
 > **Re-run the one-liner after every system-image update** (system updates
 > reset the overlay).
 
+## Install
+
+**Option A — gist (single file):**
+
+```sh
+wget -O fix-tx605l.sh https://gist.githubusercontent.com/JockeJarre/87b1f7375d87ccccb4d919415d1f43c0/raw/fix-tx605l.sh
+sudo bash fix-tx605l.sh
+```
+
+**Option B — package (GitHub Release tarball):**
+
+```sh
+wget -O tx605l.tar.gz https://github.com/JockeJarre/tb-x605l/releases/latest/download/tx605l-fix.tar.gz
+tar xzf tx605l.tar.gz
+sudo bash tx605l-fix/fix-tx605l.sh
+```
+
+Panel geometry defaults to 2736x1824 @ density 320; override with:
+
+```sh
+sudo SCREEN_W=2736 SCREEN_H=1824 WM_DENSITY=320 bash fix-tx605l.sh
+```
+
+## SSH access
+
+The installer starts `sshd` (port 22) if the image ships `/usr/sbin/sshd`:
+
+1. On the tablet: `passwd` (sets the phablet password — **valid until reboot**).
+2. From your PC (one time): `ssh-copy-id -i ~/.ssh/id_ed25519.pub phablet@<tablet-ip>`
+3. Afterwards: `ssh phablet@<tablet-ip>` — keys in `~phablet/.ssh/authorized_keys`
+   are persistent; password logins and the systemd unit live in the `/etc`
+   overlay and need the installer re-run after reboot/system update.
+
 ## Issues fixed
 
 ### 1. Dock Bluetooth audio plays on the tablet speakers
