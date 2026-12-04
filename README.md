@@ -57,15 +57,28 @@ Panel geometry defaults to 2736x1824 @ density 320; override with:
 sudo SCREEN_W=2736 SCREEN_H=1824 WM_DENSITY=320 bash fix-tx605l.sh
 ```
 
-## SSH access
+## SSH access (public-key only)
 
-The installer starts `sshd` (port 22) if the image ships `/usr/sbin/sshd`:
+The installer starts an SSH server on **port 22**:
+- the image's `sshd` if present, otherwise a bundled **static dropbear**
+  (musl-linked, zero dependencies; `dropbear`/`dbclient`/`scp`/`dropbearkey`
+  ship in `ssh-bin/` and are installed to `~phablet/.local/share/tx605l/ssh/bin`).
 
-1. On the tablet: `passwd` (sets the phablet password — **valid until reboot**).
-2. From your PC (one time): `ssh-copy-id -i ~/.ssh/id_ed25519.pub phablet@<tablet-ip>`
-3. Afterwards: `ssh phablet@<tablet-ip>` — keys in `~phablet/.ssh/authorized_keys`
-   are persistent; password logins and the systemd unit live in the `/etc`
-   overlay and need the installer re-run after reboot/system update.
+Setup:
+1. On the tablet, add your PC's public key (on the PC: `cat ~/.ssh/id_ed25519.pub`):
+   ```sh
+   echo 'ssh-ed25519 AAAA... you@pc' >> ~/.ssh/authorized_keys
+   ```
+2. From the PC: `ssh phablet@<tablet-ip>` — keys persist forever (home partition).
+
+> ⚠️ **NEVER run `passwd` on this tablet.** The lockscreen PIN is verified
+> against `/etc/shadow`, which lives in the *volatile* `/etc` overlay. Changing
+> the password desynchronises it from your PIN, and after a reboot the overlay
+> resets → PIN rejected, numeric-only pad on unlock. Recovery via adb:
+> `adb shell` → `sudo lxc-attach -n halium -- passwd phablet` (set it to your
+> PIN) or leave the pad empty (image default = no password).
+
+That is why SSH here is **key-only** — no password is ever involved.
 
 ## Issues fixed
 

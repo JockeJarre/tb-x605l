@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# fix-tx605l.sh v5 — idempotent fixes for Lenovo ThinkPad X1 Tablet (TX605L)
+# fix-tx605l.sh v6 — idempotent fixes for Lenovo ThinkPad X1 Tablet (TX605L)
 # running Ubuntu Touch (Halium) + Waydroid.
 #
 # UT storage reality on this port:
@@ -24,8 +24,10 @@
 #         every 5s until the waydroid session is RUNNING.
 #   3. (Bonus) kernel log flooded with ~1000 perm_denied/sec
 #      (waydroid binder devnode spam) -> printk/devnode audit burst raised.
-#   4. SSH server (sshd) on port 22: host keys persistent, pubkey login for
-#      'phablet' (password logins reset on reboot — use SSH keys).
+#   4. SSH: uses the image's sshd if present, else ships a static
+#      (musl) dropbear. Key-based login ONLY for phablet:
+#      NEVER 'passwd' on this device — the lockscreen PIN is checked
+#      against /etc/shadow (volatile overlay) and breaks on reboot!
 #
 # Usage on the tablet (idempotent — run as often as you like; UT has no curl):
 #   wget -O fix-tx605l.sh https://gist.githubusercontent.com/JockeJarre/87b1f7375d87ccccb4d919415d1f43c0/raw/fix-tx605l.sh
@@ -388,30 +390,42 @@ WantedBy=multi-user.target"
 apply_kernel_tuning
 
 # ---------------------------------------------------------------- 4. ssh ---
-if [ -x /usr/sbin/sshd ]; then
-    # host keys in a persistent, phablet-writable prefix (ssh-keygen -A
-    # places keys under <prefix>/etc/ssh)
-    mkdir -p "$PREFIX/ssh/etc/ssh"
-    ssh-keygen -A -f "$PREFIX/ssh" >/dev/null 2>&1
-    cat > "$PREFIX/ssh/sshd_config" <<EOF
+SSH_DIR="$PREFIX/ssh"
+mkdir -p "$SSH_DIR/keys"
+
+# authorized_keys — persistent, the ONLY login method we set up (key-only,
+# on purpose: changing the system password breaks the lockscreen PIN!)
+mkdir -p "$PHABLET_HOME/.ssh"
+touch "$PHABLET_HOME/.ssh/authorized_keys"
+chmod 700 "$PHABLET_HOME/.ssh"
+chmod 600 "$PHABLET_HOME/.ssh/authorized_keys"
+chown -R "$PHABLET_USER:$PHABLET_USER" "$PHABLET_HOME/.ssh" 2>/dev/null
+if [ ! -s "$PHABLET_HOME/.ssh/authorized_keys" ]; then
+    log "NOTE: $PHABLET_HOME/.ssh/authorized_keys is empty — SSH will refuse login."
+    log "  Add your PC's public key on the tablet:"
+    log "    echo 'ssh-ed25519 AAAA... user@pc' >> $PHABLET_HOME/.ssh/authorized_keys"
+    log "  (on the PC: cat ~/.ssh/id_ed25519.pub). DO NOT use 'passwd' — see lockscreen PIN warning."
+fi
+
+SSHD_BIN=/usr/sbin/sshd
+[ "${FORCE_DROPBEAR:-0}" = 1 ] && SSHD_BIN=""
+if [ -x "$SSHD_BIN" ]; then
+    # --- image sshd ---
+    mkdir -p "$SSH_DIR/etc/ssh"          # ssh-keygen -A -f <prefix> needs it
+    ssh-keygen -A -f "$SSH_DIR" >/dev/null 2>&1
+    cat > "$SSH_DIR/sshd_config" <<EOF
 Port 22
 ListenAddress 0.0.0.0
-HostKey $PREFIX/ssh/etc/ssh/ssh_host_ed25519_key
-HostKey $PREFIX/ssh/etc/ssh/ssh_host_rsa_key
+HostKey $SSH_DIR/etc/ssh/ssh_host_ed25519_key
+HostKey $SSH_DIR/etc/ssh/ssh_host_rsa_key
 PermitRootLogin no
 PubkeyAuthentication yes
 AuthorizedKeysFile .ssh/authorized_keys
-PasswordAuthentication yes
+PasswordAuthentication no
 UsePAM no
 X11Forwarding no
 PrintMotd no
 EOF
-    mkdir -p "$PHABLET_HOME/.ssh"
-    touch "$PHABLET_HOME/.ssh/authorized_keys"
-    chmod 700 "$PHABLET_HOME/.ssh"
-    chmod 600 "$PHABLET_HOME/.ssh/authorized_keys"
-    chown -R "$PHABLET_USER:$PHABLET_USER" "$PHABLET_HOME/.ssh" 2>/dev/null
-
     mk_unit tx605l-ssh.service "[Unit]
 Description=TX605L: sshd
 After=network.target
@@ -419,27 +433,63 @@ After=network.target
 [Service]
 Type=simple
 ExecStartPre=/bin/sh -c 'mkdir -p /run/sshd; chmod 0755 /run/sshd'
-ExecStart=/usr/sbin/sshd -D -e -f $PREFIX/ssh/sshd_config
+ExecStart=/usr/sbin/sshd -D -e -f $SSH_DIR/sshd_config
 Restart=on-failure
 RestartSec=5
 
 [Install]
 WantedBy=multi-user.target"
+    SSH_KIND="sshd"
+else
+    # --- static (musl) dropbear fallback ---
+    SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
+    REL='https://github.com/JockeJarre/tb-x605l/releases/latest/download'
+    mkdir -p "$SSH_DIR/bin"
+    ok=1
+    for b in dropbear dropbearkey dbclient scp; do
+        t="$SSH_DIR/bin/$b"
+        [ -x "$t" ] && continue
+        for cand in "$SCRIPT_DIR/ssh-bin/$b-x86_64" "$SCRIPT_DIR/../ssh-bin/$b-x86_64"; do
+            [ -x "$cand" ] && { cp "$cand" "$t" && chmod 0755 "$t"; break; }
+        done
+        [ -x "$t" ] && continue
+        wget -q -O "$t" "$REL/$b-x86_64" 2>/dev/null
+        if [ "$(head -c 4 "$t" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 7f454c46 ]; then
+            chmod 0755 "$t"; continue
+        fi
+        rm -f "$t"; ok=0
+    done
+    if [ "$ok" = 1 ] && "$SSH_DIR/bin/dropbearkey" -t ed25519 -f "$SSH_DIR/keys/host_ed25519" >/dev/null 2>&1; then
+        mk_unit tx605l-ssh.service "[Unit]
+Description=TX605L: dropbear ssh server
+After=network.target
 
+[Service]
+Type=simple
+ExecStart=$SSH_DIR/bin/dropbear -F -p 22 -r $SSH_DIR/keys/host_ed25519
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target"
+        SSH_KIND="dropbear"
+    else
+        log "NOTE: ssh: no sshd in image AND dropbear not obtainable (no package dir / no wget net?)"
+        SSH_KIND=""
+    fi
+fi
+
+if [ -n "$SSH_KIND" ]; then
     systemctl daemon-reload
     if systemctl restart tx605l-ssh.service 2>/dev/null && \
        systemctl is-active --quiet tx605l-ssh.service 2>/dev/null; then
-        log "sshd running on port 22"
+        log "ssh server ($SSH_KIND) running on port 22"
     else
-        log "sshd unit installed (will start at boot; /etc overlay — re-run this script after reboot/update)"
+        log "ssh unit installed ($SSH_KIND; /etc overlay — re-run this script after reboot/update)"
     fi
-    log "login: ssh $PHABLET_USER@<tablet-ip>"
-    log "  one-time: set a password on the tablet with 'passwd', then from your PC:"
-    log "    ssh-copy-id -i ~/.ssh/id_ed25519.pub $PHABLET_USER@<tablet-ip>"
-    log "  keys in ~/.ssh/authorized_keys survive reboots; passwords do not."
-else
-    log "NOTE: /usr/sbin/sshd not present in this image — SSH support skipped."
-    log "      Check: ls /usr/sbin/*ssh*  (read-only rootfs = cannot apt-install)"
+    log "login: ssh $PHABLET_USER@<tablet-ip>  (public-key only)"
+    log "WARNING: never run 'passwd' on this tablet — the lockscreen PIN is"
+    log "         verified against /etc/shadow (volatile) and breaks on reboot."
 fi
 
 systemctl daemon-reload
