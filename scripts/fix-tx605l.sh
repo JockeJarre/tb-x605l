@@ -1,5 +1,5 @@
 #!/bin/bash
-# fix-tx605l.sh v7 — selectable, idempotent fixes for the Lenovo Tab M10
+# fix-tx605l.sh v8 — selectable, idempotent fixes for the Lenovo Tab M10
 # (TB-X605L/F) running Ubuntu Touch (halium port).
 #
 # Usage:
@@ -29,6 +29,11 @@
 #           https://packages.debian.org/bullseye/dropbear-bin
 #     NEVER run 'passwd' on this device: the lockscreen PIN is checked
 #     against /etc/shadow (volatile overlay) and breaks on reboot.
+#  e) adb access WITHOUT login: enable adbd persistently via Android
+#     properties (host init applies persist.* at boot) — adbd on USB and
+#     TCP :5555, available from boot, screen locked, no Windows drivers
+#     (Wi-Fi: 'adb connect <ip>:5555').
+#     Ref: https://developer.android.com/tools/adb (networking)
 #
 # Persistence model: rootfs and /etc are read-only/volatile; everything is
 # installed under ~phablet/.local/share/tx605l (persistent). systemd units go
@@ -48,11 +53,12 @@ DESC_a="Dock Bluetooth audio (a2dp-source)"
 DESC_b="Waydroid fullscreen (1920x1200 @ 320dpi)"
 DESC_c="Kernel devnode/printk log-spam quieting"
 DESC_d="SSH server (key-only; sshd or dropbear)"
+DESC_e="adb without login (persist USB + TCP :5555)"
 
-MODE=all; SEL=""
+MODE=ask; SEL=""
 while [ $# -gt 0 ]; do
     case $1 in
-        --list)  for k in a b c d; do eval echo " $k  \${DESC_$k}"; done; exit 0 ;;
+        --list)  for k in a b c d e; do eval echo " $k  \${DESC_$k}"; done; exit 0 ;;
         --all)   MODE=all ;;
         --only)  MODE=only; SEL=${2:-}; shift ;;
         -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
@@ -325,16 +331,48 @@ WantedBy=multi-user.target" && SSH_KIND="dropbear($ARCH)"
     fi
 }
 
-# ---------------------------------------------------------------- runner ---
-ALL="a b c d"
+# ---------------------------------------------------------------- fix e ----
+# halium shares the Android property socket with the container; UT's own
+# developer mode uses the same mechanism. persist.* lives in the host's
+# /data/property => survives reboots, adbd starts at boot WITHOUT unlock.
+fix_e() {
+    if ! command -v setprop >/dev/null 2>&1; then
+        log "  NOTE: no setprop (not a halium container?) — fix e) skipped"
+        return
+    fi
+    setprop persist.sys.usb.config adb
+    setprop persist.adb.tcp.port 5555
+    setprop service.adb.tcp.port 5555
+    setprop ctl.restart adbd
+    log "e) adb enabled persistently (USB + tcp:5555)"
+    log "   from the PC:  adb connect <tablet-ip>:5555   (works locked/booted, no drivers)"
+    log "   root shell:   adb shell  ->  sudo lxc-attach -n halium -- <cmd>"
+}
 
-if [ "$MODE" = all ] && [ -t 0 ] && [ -z "${TX_NONINTERACTIVE:-}" ]; then
+# ---------------------------------------------------------------- runner ---
+ALL="a b c d e"
+
+print_menu() {
     echo "Available fixes:"
-    for k in $ALL; do eval echo "  $k)  \${DESC_$k}"; done
-    echo "Select (space-separated, e.g. 'a c'; empty = none; 'all' = all):"
-    read -r SEL
-    [ "$SEL" = all ] && SEL="$ALL"
-    MODE=only
+    for k in a b c d e; do
+        eval desc=\$DESC_$k
+        echo "  $k)  $desc"
+    done
+}
+
+if [ "$MODE" = ask ]; then
+    print_menu
+    if [ -t 0 ]; then
+        echo "Select (space-separated, e.g. 'a c'; 'all' = everything; empty = nothing):"
+        read -r SEL
+        [ "$SEL" = all ] && SEL="$ALL"
+        MODE=only
+    else
+        echo ""
+        echo "stdin is not a terminal — refusing to guess."
+        echo "Run with an explicit choice:  sudo bash $0 --only a,b   |   --all"
+        exit 1
+    fi
 fi
 
 get_prefix
