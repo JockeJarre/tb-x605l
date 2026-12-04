@@ -18,10 +18,11 @@ a  Dock Bluetooth audio (a2dp-source)
 b  Waydroid fullscreen (1920x1200 @ 320dpi)
 c  Kernel devnode/printk log-spam quieting
 d  SSH server (key-only; sshd or dropbear)
+e  adb without login (persist USB + TCP :5555)
 ```
 
 ```sh
-sudo bash fix-tx605l.sh              # interactive menu — pick a, b, c, d
+sudo bash fix-tx605l.sh              # interactive menu — pick a..e
 sudo bash fix-tx605l.sh --only a,b   # non-interactive selection
 sudo bash fix-tx605l.sh --all
 sudo bash fix-tx605l.sh --list
@@ -48,6 +49,7 @@ sudo bash tx605l-fix/scripts/fix-tx605l.sh
 | **b** | Waydroid fullscreen | Android display defaults to a small strip; `waydroid shell wm size 1920x1200 && wm density 320`. X605 Waydroid/Focal thread: [forums.ubports.com/post/70767](https://forums.ubports.com/post/70767), [Waydroid wiki](https://gitlab.com/waydroid/waydroid/-/wikis/home) |
 | **c** | Kernel log spam | binder/devnode `perm_denied` audit flood (~1000/s) from the halium container; quiet console via `kernel.printk`. Kernel sysctl docs: [kernel.org](https://www.kernel.org/doc/Documentation/sysctl/kernel.txt) |
 | **d** | SSH, key-only | No `sshd` in image; read-only rootfs blocks apt. Deploys **dropbear** (ARM64: Debian build + bundled libs; x86_64: musl-static): [dropbear](https://matt.ucc.asn.au/dropbear/), [Debian pkg](https://packages.debian.org/bullseye/dropbear-bin) |
+| **e** | adb, no login needed | adbd enabled **persistently** via Android properties (`persist.sys.usb.config`, `persist.adb.tcp.port=5555`): starts at boot, works with locked screen; over Wi‑Fi `adb connect <ip>:5555` — no Windows drivers: [adb docs](https://developer.android.com/tools/adb) |
 
 ## Other known X605L quirks (not fixable from the container — FYI)
 
