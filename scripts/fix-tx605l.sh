@@ -18,8 +18,9 @@
 #      waydroid binder allocator (devnode spam).
 #      -> boot unit raises the kernel printk/devnode audit burst.
 #
-# Usage on the tablet (idempotent — run as often as you like):
-#   curl -fsSL https://gist.githubusercontent.com/JockeJarre/87b1f7375d87ccccb4d919415d1f43c0/raw/fix-tx605l.sh | sudo bash
+# Usage on the tablet (idempotent — run as often as you like; UT has no curl):
+#   wget -O fix-tx605l.sh https://gist.githubusercontent.com/JockeJarre/87b1f7375d87ccccb4d919415d1f43c0/raw/fix-tx605l.sh
+#   sudo bash fix-tx605l.sh
 #   sudo SCREEN_W=2736 SCREEN_H=1824 WM_DENSITY=320 bash fix-tx605l.sh
 #
 set -uo pipefail
