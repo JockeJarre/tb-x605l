@@ -35,17 +35,14 @@ find_pulse() {
 }
 
 tick() {
-    local card sink profile bluez=""
+    local card sink bluez=""
 
     # 1. Force A2DP profile on every bluez card (the dock).
     for card in $(pactl list cards short 2>/dev/null | awk '$3 ~ /^bluez_card\./ {print $1}'); do
-        profile=$(pactl list cards 2>/dev/null | \
-            awk -v id="	Card #${card}" '$0 ~ id {f=1;next} f && /State: profile/{print $2; exit}')
-        pactl list cards 2>/dev/null | grep -q "Card #${card}" || continue
         if ! pactl list cards 2>/dev/null | \
             sed -n "/Card #${card}/,/^\s*$/p" | grep -q "Active Profile: a2dp-sink"; then
             if pactl set-card-profile "$card" a2dp-sink 2>/dev/null; then
-                log "card $card -> a2dp-sink (was: ${profile:-unknown})"
+                log "card $card -> a2dp-sink"
             fi
         fi
     done

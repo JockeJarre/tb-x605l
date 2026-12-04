@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
 #
-# fix-tx605l.sh — idempotent fixes for Lenovo ThinkPad X1 Tablet (TX605L)
+# fix-tx605l.sh v2 — idempotent fixes for Lenovo ThinkPad X1 Tablet (TX605L)
 # running Ubuntu Touch (Halium) + Waydroid.
+#
+# v2: Ubuntu Touch's system image (/etc, /opt) is READ-ONLY. Everything now
+# lives in persistent writable paths: /var/lib/tx605l, /var/lib/systemd/system,
+# /home/phablet/.config/autostart.
 #
 # Fixes:
 #   1. Audio keeps playing on the tablet speakers when the official
 #      Lenovo USB dock (Bluetooth audio) is connected.
-#      -> a watcher forces the bluez card to A2DP and makes it the
-#         default sink; falls back to built-in speakers on unplug.
+#      -> autostart watcher forces bluez cards to A2DP and makes the
+#         bluez sink the default; falls back to built-in on unplug.
 #   2. Waydroid renders as a small strip on the left of the screen.
-#      -> forces Android `wm size`/`wm density` to the real panel size.
+#      -> systemd unit forces Android `wm size`/`wm density` to the panel.
 #   3. (Bonus) kernel log flooded with ~1000 perm_denied/sec from the
 #      waydroid binder allocator (devnode spam).
-#      -> raises the kernel printk/devnode audit burst so the container
-#         can create its binder/ashmem nodes, silencing the spam.
+#      -> boot unit raises the kernel printk/devnode audit burst.
 #
-# Usage on the tablet (run as often as you like — it is idempotent):
-#   sudo bash fix-tx605l.sh
-#
-# Override panel geometry if needed:
+# Usage on the tablet (idempotent — run as often as you like):
+#   curl -fsSL https://gist.githubusercontent.com/JockeJarre/87b1f7375d87ccccb4d919415d1f43c0/raw/fix-tx605l.sh | sudo bash
 #   sudo SCREEN_W=2736 SCREEN_H=1824 WM_DENSITY=320 bash fix-tx605l.sh
 #
 set -uo pipefail
@@ -34,10 +35,24 @@ die() { echo "[tx605l-fix] ERROR: $*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run as root: sudo bash $0"
 id -u "$PHABLET_USER" >/dev/null 2>&1 || log "WARNING: user '$PHABLET_USER' not found (adjust PHABLET_USER=)"
+PHABLET_HOME=$(getent passwd "$PHABLET_USER" | cut -d: -f6)
+[ -n "$PHABLET_HOME" ] || PHABLET_HOME="/home/$PHABLET_USER"
+
+writable() { # writable <dir>  (creates if missing)
+    mkdir -p "$1" 2>/dev/null && [ -w "$1" ]
+}
+
+# --------------------------------------------------------- writable PREFIX ---
+chosen=""
+for p in "$PREFIX" /var/lib/tx605l "$PHABLET_HOME/.local/share/tx605l"; do
+    writable "$p" && { chosen="$p"; break; }
+done
+[ -n "$chosen" ] || die "no writable install dir found (tried /opt, /var/lib, ~/.local/share)"
+PREFIX="$chosen"
+log "install prefix: $PREFIX"
+install -d "$PREFIX/src" "$PREFIX/bin"
 
 # ---------------------------------------------------------------- files ---
-install -d "$PREFIX/bin" "$PREFIX/src"
-
 cat > "$PREFIX/src/dock-audio-watch.sh" <<'EOF'
 #!/usr/bin/env bash
 # tx605l-dock-audio-watch — TX605L (Ubuntu Touch / Halium)
@@ -76,11 +91,10 @@ find_pulse() {
 }
 
 tick() {
-    local card sink profile bluez=""
+    local card sink bluez=""
 
     # 1. Force A2DP profile on every bluez card (the dock).
     for card in $(pactl list cards short 2>/dev/null | awk '$3 ~ /^bluez_card\./ {print $1}'); do
-        pactl list cards 2>/dev/null | grep -q "Card #${card}" || continue
         if ! pactl list cards 2>/dev/null | \
             sed -n "/Card #${card}/,/^\s*$/p" | grep -q "Active Profile: a2dp-sink"; then
             if pactl set-card-profile "$card" a2dp-sink 2>/dev/null; then
@@ -157,25 +171,12 @@ waydroid shell wm density "$D"        && log "wm density $D"
 exit 0
 EOF
 
-cat > "$PREFIX/src/99-tx605l-devnode.conf" <<'EOF'
-# TX605L / Ubuntu Touch + Waydroid
-#
-# The Halium binder allocator inside the waydroid container constantly
-# tries to chmod /dev/binderfs/binder and /dev/ashmem, which do not
-# exist on the Ubuntu Touch host. The kernel audit rate limiter then
-# floods the log with ~1000 perm_denied messages per second.
-#
-# Raising the audit burst lets the container's mknod of those device
-# nodes through, which stops the spam. (Format: <rate> <burst>)
-0 999999
-EOF
-
 chmod 0755 "$PREFIX/src/dock-audio-watch.sh" "$PREFIX/src/waydroid-fullscreen.sh"
-ln -sf "$PREFIX/src/dock-audio-watch.sh"   "$PREFIX/bin/dock-audio-watch.sh"
+ln -sf "$PREFIX/src/dock-audio-watch.sh"    "$PREFIX/bin/dock-audio-watch.sh"
 ln -sf "$PREFIX/src/waydroid-fullscreen.sh" "$PREFIX/bin/waydroid-fullscreen.sh"
 
 # shared config for the units
-cat > /etc/tx605l.conf <<EOF
+cat > "$PREFIX/tx605l.conf" <<EOF
 SCREEN_W=$SCREEN_W
 SCREEN_H=$SCREEN_H
 WM_DENSITY=$WM_DENSITY
@@ -183,30 +184,53 @@ PHABLET_USER=$PHABLET_USER
 EOF
 
 # ------------------------------------------------- 1. dock bluetooth audio ---
-cat > /etc/xdg/autostart/tx605l-dock-audio.desktop <<EOF
+AS_DIR=/etc/xdg/autostart
+writable "$AS_DIR" || AS_DIR="$PHABLET_HOME/.config/autostart"
+cat > "$AS_DIR/tx605l-dock-audio.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=TX605L dock audio
 Comment=Route audio to the Lenovo USB dock Bluetooth when connected
-Exec=/opt/tx605l/bin/dock-audio-watch.sh
+Exec=$PREFIX/bin/dock-audio-watch.sh
 Terminal=false
 NoDisplay=true
 X-GNOME-Autostart-Enabled=true
-X-Ubuntu-Gettext-Domain=tx605l
 EOF
+[ "$AS_DIR" = "$PHABLET_HOME/.config/autostart" ] && \
+    chown -R "$PHABLET_USER:$PHABLET_USER" "$AS_DIR"
+log "autostart entry: $AS_DIR/tx605l-dock-audio.desktop"
 
-# restart the watcher immediately (idempotent: flock kills duplicates)
+# restart the watcher immediately (flock kills duplicates)
 if id -u "$PHABLET_USER" >/dev/null 2>&1; then
     pkill -u "$PHABLET_USER" -f dock-audio-watch.sh 2>/dev/null
     sleep 1
     runuser -u "$PHABLET_USER" -- sh -c \
-        'setsid /opt/tx605l/bin/dock-audio-watch.sh >/dev/null 2>&1 &' 2>/dev/null \
-        && log "dock audio watcher started as $PHABLET_USER" \
-        || log "NOTE: watcher not started now (no session?) — autostart covers it at next login"
+        "HOME=$PHABLET_HOME setsid $PREFIX/bin/dock-audio-watch.sh >/dev/null 2>&1 &" 2>/dev/null
+    sleep 1
+    if pgrep -u "$PHABLET_USER" -f dock-audio-watch.sh >/dev/null; then
+        log "dock audio watcher running as $PHABLET_USER"
+    else
+        log "NOTE: watcher not running now (no active session?) — autostart starts it at next login"
+    fi
 fi
 
+# -------------------------------------------------- systemd unit placement ---
+# /etc/systemd/system is read-only on UT; /var/lib/systemd/system is
+# persistent, writable and in systemd's default search path.
+UNIT_DIR=/etc/systemd/system
+writable "$UNIT_DIR" || UNIT_DIR=/var/lib/systemd/system
+mkdir -p "$UNIT_DIR"
+log "unit dir: $UNIT_DIR"
+
+enable_unit() { # enable_unit <name>
+    systemctl enable "$1" >/dev/null 2>&1 && return 0
+    mkdir -p "$UNIT_DIR/multi-user.target.wants"
+    ln -sf "../$1" "$UNIT_DIR/multi-user.target.wants/$1"
+    log "enabled $1 via $UNIT_DIR/multi-user.target.wants"
+}
+
 # ------------------------------------------------------ 2. waydroid strip ---
-cat > /etc/systemd/system/tx605l-waydroid-fullscreen.service <<EOF
+cat > "$UNIT_DIR/tx605l-waydroid-fullscreen.service" <<EOF
 [Unit]
 Description=TX605L: force Waydroid fullscreen (wm size/density)
 After=waydroid-container.service
@@ -214,8 +238,8 @@ Wants=waydroid-container.service
 
 [Service]
 Type=oneshot
-EnvironmentFile=-/etc/tx605l.conf
-ExecStart=/opt/tx605l/bin/waydroid-fullscreen.sh
+EnvironmentFile=$PREFIX/tx605l.conf
+ExecStart=$PREFIX/bin/waydroid-fullscreen.sh
 RemainAfterExit=yes
 Restart=on-failure
 RestartSec=5
@@ -224,17 +248,9 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
-systemctl enable tx605l-waydroid-fullscreen.service >/dev/null 2>&1
-systemctl restart tx605l-waydroid-fullscreen.service 2>/dev/null \
-    && log "waydroid fullscreen fix applied" \
-    || log "waydroid fullscreen fix queued (session not running yet — unit retries every 5s)"
-
-# ------------------------------------------------ 3. binder devnode spam ---
-install -m 0644 "$PREFIX/src/99-tx605l-devnode.conf" /etc/sysctl.d/99-tx605l-devnode.conf
-sysctl -p /etc/sysctl.d/99-tx605l-devnode.conf >/dev/null 2>&1 || true
-# apply the running-kernel knobs directly (paths vary per kernel)
-sh -c 'x() { [ -e "$1" ] && echo "$2" > "$1" 2>/dev/null; }
+# ------------------------------------------ 3. kernel devnode/printk spam ---
+apply_kernel_tuning() {
+    sh -c 'x() { [ -e "$1" ] && echo "$2" > "$1" 2>/dev/null; }
 x /proc/sys/kernel/printk_devtty "0 999999 999999"
 x /proc/sys/kernel/printk "0 999999"
 x /proc/sys/dev/pty/ptmx-uid "0 0 0 999999"
@@ -242,9 +258,46 @@ x /proc/sys/dev/pty/ptmx-gid "0 0 0 999999"
 x /proc/sys/dev/pty/tty-uid  "0 0 0 999999"
 x /proc/sys/dev/pty/tty-gid  "0 0 0 999999"
 true' && log "kernel devnode/printk knobs applied"
+}
+
+cat > "$UNIT_DIR/tx605l-kernel-tuning.service" <<'EOF'
+[Unit]
+Description=TX605L: raise printk/devnode audit burst (kills waydroid binder log spam)
+DefaultDependencies=no
+After=sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'x() { [ -e "$1" ] && echo "$2" > "$1" 2>/dev/null; }; \
+x /proc/sys/kernel/printk_devtty "0 999999 999999"; \
+x /proc/sys/kernel/printk "0 999999"; \
+x /proc/sys/dev/pty/ptmx-uid "0 0 0 999999"; \
+x /proc/sys/dev/pty/ptmx-gid "0 0 0 999999"; \
+x /proc/sys/dev/pty/tty-uid "0 0 0 999999"; \
+x /proc/sys/dev/pty/tty-gid "0 0 0 999999"; true'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# /etc/sysctl.d when available (non-UT systems), else the boot unit persists it
+if writable /etc/sysctl.d; then
+    printf '0 999999\n' > /etc/sysctl.d/99-tx605l-devnode.conf
+    sysctl -p /etc/sysctl.d/99-tx605l-devnode.conf >/dev/null 2>&1 || true
+fi
+apply_kernel_tuning
+
+systemctl daemon-reload
+enable_unit tx605l-waydroid-fullscreen.service
+enable_unit tx605l-kernel-tuning.service
+systemctl restart tx605l-waydroid-fullscreen.service 2>/dev/null \
+    && log "waydroid fullscreen fix applied" \
+    || log "waydroid fullscreen queued (session not running — unit retries every 5s)"
+systemctl restart tx605l-kernel-tuning.service 2>/dev/null || true
 
 log "done. Verify with:"
-log "  pactl list sinks short                        # bluez sink present?"
-log "  logger -t tx605l-dock-audio -p user.notice 'test'  # watcher alive: journalctl -t tx605l-dock-audio"
-log "  systemctl status tx605l-waydroid-fullscreen   # wm size/density set?"
-log "  dmesg | tail                                  # perm_denied spam gone?"
+log "  pactl list sinks short                       # bluez sink present & default"
+log "  journalctl -t tx605l-dock-audio -n 20        # watcher log"
+log "  systemctl status tx605l-waydroid-fullscreen  # wm size/density set"
+log "  dmesg | tail                                 # perm_denied spam gone"

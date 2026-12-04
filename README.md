@@ -20,6 +20,12 @@ curl -fsSL https://gist.githubusercontent.com/JockeJarre/87b1f7375d87ccccb4d9194
 sudo SCREEN_W=2736 SCREEN_H=1824 WM_DENSITY=320 bash fix-tx605l.sh
 ```
 
+> **Note (v2):** Ubuntu Touch's system image (`/`, `/etc`, `/opt`) is a
+> read-only squashfs. The installer therefore uses only persistent writable
+> paths: scripts in `/var/lib/tx605l`, systemd units in
+> `/var/lib/systemd/system` (persistent and in systemd's search path),
+> autostart in `/home/phablet/.config/autostart`.
+
 ## Issues fixed
 
 ### 1. Dock Bluetooth audio plays on the tablet speakers
@@ -59,8 +65,10 @@ nodes, which stops the spam.
 | `sources/waydroid-fullscreen.sh` | readable source: wm size/density fixer |
 | `sources/99-tx605l-devnode.conf` | readable source: sysctl devnode fix |
 
-On the device everything lands in `/opt/tx605l` (scripts), `/etc/xdg/autostart`
-(dock watcher), `/etc/systemd/system` (waydroid unit), `/etc/sysctl.d` (devnode).
+On the device everything lands in `/var/lib/tx605l` (scripts + config),
+`/var/lib/systemd/system` (units `tx605l-waydroid-fullscreen` +
+`tx605l-kernel-tuning`), `/home/phablet/.config/autostart` (dock watcher).
+Kernel printk/devnode knobs are applied at every boot by the tuning unit.
 
 ## Verify
 
@@ -74,10 +82,11 @@ dmesg | tail                                 # perm_denied spam gone?
 ## Uninstall
 
 ```sh
-sudo systemctl disable --now tx605l-waydroid-fullscreen
-sudo rm -f /etc/systemd/system/tx605l-waydroid-fullscreen.service \
-          /etc/xdg/autostart/tx605l-dock-audio.desktop \
-          /etc/sysctl.d/99-tx605l-devnode.conf /etc/tx605l.conf
-sudo rm -rf /opt/tx605l
+sudo systemctl disable --now tx605l-waydroid-fullscreen tx605l-kernel-tuning
+sudo rm -f /var/lib/systemd/system/tx605l-waydroid-fullscreen.service \
+           /var/lib/systemd/system/tx605l-kernel-tuning.service \
+           /home/phablet/.config/autostart/tx605l-dock-audio.desktop
+sudo rm -rf /var/lib/tx605l
+pkill -u phablet -f dock-audio-watch.sh
 sudo systemctl daemon-reload
 ```
