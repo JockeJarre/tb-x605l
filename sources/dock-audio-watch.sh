@@ -38,14 +38,20 @@ find_pulse() {
 tick() {
     local card sink bluez=""
 
-    # 1. Force A2DP profile on every bluez card (the dock).
+    # 0. The port loads module-bluez5-discover with profile=a2dp_sink
+    #    (tablet = A2DP sink, receive only). To PLAY to BT speakers PA
+    #    must be an A2DP source -> ensure profile=auto. Give up after
+    #    3 tries so we never thrash a working setup.
+    ensure_bluez
+
+    # 1. Force the right A2DP profile on every bluez card.
     for card in $(pactl list cards short 2>/dev/null | awk '$3 ~ /^bluez_card\./ {print $1}'); do
-        if ! pactl list cards 2>/dev/null | \
-            sed -n "/Card #${card}/,/^\s*$/p" | grep -q "Active Profile: a2dp-sink"; then
-            if pactl set-card-profile "$card" a2dp-sink 2>/dev/null; then
-                log "card $card -> a2dp-sink"
-            fi
-        fi
+        cardinfo=$(pactl list cards 2>/dev/null | sed -n "/Card #${card}/,/^$/p")
+        target=a2dp-sink
+        echo "$cardinfo" | grep -q "Name: a2dp-source" && target=a2dp-source
+        echo "$cardinfo" | grep -q "Active Profile: $target" || {
+            pactl set-card-profile "$card" "$target" && log "card $card -> $target"
+        }
     done
 
     # 2. Default sink: prefer bluetooth, else built-in alsa.
@@ -67,6 +73,31 @@ tick() {
 # single instance
 exec 200>/run/lock/${TAG}.lock 2>/dev/null || exec 200>/tmp/${TAG}.lock
 flock -n 200 || { log "already running, exiting"; exit 0; }
+
+BLUEZ_FIX_TRIES=0
+ensure_bluez() {
+    local mod args new
+    [ "$BLUEZ_FIX_TRIES" -lt 3 ] || return 0
+    mod=$(pactl list modules short 2>/dev/null | awk '$2=="module-bluez5-discover"{print $1; exit}')
+    if [ -z "$mod" ]; then
+        pactl load-module module-bluez5-discover profile=auto headset=auto \
+              sco_sink=sink.fake.sco sco_source=source.fake.sco 2>/dev/null \
+            && log "loaded module-bluez5-discover profile=auto" \
+            || { BLUEZ_FIX_TRIES=$((BLUEZ_FIX_TRIES+1)); log "failed to load module-bluez5-discover"; }
+        return 0
+    fi
+    args=$(pactl list modules 2>/dev/null | grep -A1 'Name: module-bluez5-discover' | awk -F'Argument: ' '/Argument/{print $2}')
+    case " $args " in *" profile=auto "*) return 0 ;; esac
+    BLUEZ_FIX_TRIES=$((BLUEZ_FIX_TRIES+1))
+    case "$args" in
+        *profile=*) new=$(echo "$args" | sed 's/profile=[A-Za-z0-9_-]*/profile=auto/') ;;
+        *)          new="$args profile=auto" ;;
+    esac
+    pactl unload-module "$mod" 2>/dev/null
+    pactl load-module module-bluez5-discover $new 2>/dev/null \
+        && log "reloaded module-bluez5-discover: $new" \
+        || log "failed to reload module-bluez5-discover (try $BLUEZ_FIX_TRIES/3)"
+}
 
 log "watcher started (uid $(id -u))"
 dead=0
