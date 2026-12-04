@@ -7,15 +7,16 @@ Ubuntu Touch (Halium) + Waydroid.
 
 [`scripts/fix-tx605l.sh`](scripts/fix-tx605l.sh) is a **self-contained, idempotent**
 installer — run it as often as you like, it always converges to the same state.
-It is also published as a gist:
+It is also published as a (secret) gist:
 
-> TODO_GIST_URL
+https://gist.github.com/JockeJarre/87b1f7375d87ccccb4d919415d1f43c0
 
-Run on the tablet:
+**Run on the tablet:**
 
 ```sh
-curl -fsSL <GIST_RAW_URL> | sudo bash
-# geometry is auto-defaulted to 2736x1824 / density 320, override with:
+curl -fsSL https://gist.githubusercontent.com/JockeJarre/87b1f7375d87ccccb4d919415d1f43c0/raw/fix-tx605l.sh | sudo bash
+
+# panel geometry defaults to 2736x1824 @ density 320; override with:
 sudo SCREEN_W=2736 SCREEN_H=1824 WM_DENSITY=320 bash fix-tx605l.sh
 ```
 
