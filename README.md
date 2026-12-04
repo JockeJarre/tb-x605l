@@ -24,11 +24,15 @@ sudo bash fix-tx605l.sh
 sudo SCREEN_W=2736 SCREEN_H=1824 WM_DENSITY=320 bash fix-tx605l.sh
 ```
 
-> **Note (v2):** Ubuntu Touch's system image (`/`, `/etc`, `/opt`) is a
-> read-only squashfs. The installer therefore uses only persistent writable
-> paths: scripts in `/var/lib/tx605l`, systemd units in
-> `/var/lib/systemd/system` (persistent and in systemd's search path),
-> autostart in `/home/phablet/.config/autostart`.
+> **Note (v3):** Ubuntu Touch storage on this port: `/`, `/opt`, `/var/lib` are
+> read-only; `/etc` is a tmpfs overlay (writable, **lost on reboot**);
+> `/home/phablet` is persistent. So the **persistent** mechanism is
+> `/home/phablet/.config/autostart` (both fixes run at login), while systemd
+> units in every writable unit dir (`/etc`, `/run`) give instant effect for the
+> current boot. Scripts live in the first writable of: `/opt/tx605l`,
+> `/var/lib/tx605l`, `~phablet/.local/share/tx605l`.
+> **Re-run the one-liner after every system-image update** (system updates
+> reset the overlay).
 
 ## Issues fixed
 
@@ -69,10 +73,12 @@ nodes, which stops the spam.
 | `sources/waydroid-fullscreen.sh` | readable source: wm size/density fixer |
 | `sources/99-tx605l-devnode.conf` | readable source: sysctl devnode fix |
 
-On the device everything lands in `/var/lib/tx605l` (scripts + config),
-`/var/lib/systemd/system` (units `tx605l-waydroid-fullscreen` +
-`tx605l-kernel-tuning`), `/home/phablet/.config/autostart` (dock watcher).
-Kernel printk/devnode knobs are applied at every boot by the tuning unit.
+On the device: scripts in `~phablet/.local/share/tx605l` (this port),
+autostart entries `tx605l-dock-audio.desktop` +
+`tx605l-waydroid-fullscreen.desktop` (persistent), systemd units
+`tx605l-waydroid-fullscreen`, `tx605l-dock-audio`, `tx605l-kernel-tuning`
+(all writable unit dirs). Kernel printk/devnode knobs are re-applied at
+every boot the units cover; after that, re-run the installer.
 
 ## Verify
 
@@ -86,11 +92,12 @@ dmesg | tail                                 # perm_denied spam gone?
 ## Uninstall
 
 ```sh
-sudo systemctl disable --now tx605l-waydroid-fullscreen tx605l-kernel-tuning
-sudo rm -f /var/lib/systemd/system/tx605l-waydroid-fullscreen.service \
-           /var/lib/systemd/system/tx605l-kernel-tuning.service \
-           /home/phablet/.config/autostart/tx605l-dock-audio.desktop
-sudo rm -rf /var/lib/tx605l
+sudo systemctl disable --now tx605l-waydroid-fullscreen tx605l-dock-audio tx605l-kernel-tuning
+sudo rm -f /etc/systemd/system/tx605l-*.service \
+           /run/systemd/system/tx605l-*.service \
+           /var/lib/systemd/system/tx605l-*.service \
+           /home/phablet/.config/autostart/tx605l-*.desktop
+sudo rm -rf /home/phablet/.local/share/tx605l /var/lib/tx605l /opt/tx605l
 pkill -u phablet -f dock-audio-watch.sh
 sudo systemctl daemon-reload
 ```

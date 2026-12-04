@@ -10,7 +10,7 @@
 # starting it multiple times is harmless.
 set -u
 
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/phablet-xdg}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 export HOME="${HOME:-/home/phablet}"
 
 TAG=tx605l-dock-audio
@@ -22,6 +22,7 @@ find_pulse() {
     for sock in \
         "${XDG_RUNTIME_DIR}/pulse/native" \
         "/run/user/${uid}/pulse/native" \
+        /run/pulse/native \
         /tmp/pulse-*/native \
         /tmp/pulse/native
     do
