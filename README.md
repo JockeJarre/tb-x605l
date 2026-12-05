@@ -15,7 +15,7 @@ https://gist.github.com/JockeJarre/87b1f7375d87ccccb4d919415d1f43c0
 
 ```
 a  Dock Bluetooth audio (pair audio identity, route to a2dp_sink)
-b  Waydroid fullscreen (declare it a Lomiri touch app in .desktop)
+b  Waydroid fullscreen (mark every Waydroid .desktop a Lomiri touch app)
 c  Kernel devnode/printk log-spam quieting
 d  SSH server (key-only; sshd or dropbear)
 e  adb without login (persist USB + TCP :5555)
@@ -50,7 +50,7 @@ sudo bash tx605l-fix/scripts/fix-tx605l.sh
 | | Fix | Problem / source |
 |---|---|---|
 | **a** | Dock Bluetooth audio | The dock exposes **two** Bluetooth identities: a FastPair/vendor one (`6666`, `7777`, `fe04`, resolvable private address) that shows `Connected: yes` with **no audio at all**, and the **A2DP sink** (Audio Sink `110b`) which is the only one that matters. bluez drops the audio entry as soon as discovery stops, so discovery must stay on while pairing (`dock-audio-pair.sh`). Once paired, bluez5 creates `bluez_sink.<mac>.a2dp_sink` — that is the output. The card offers **no `a2dp-source` profile** (`set-card-profile … a2dp-source` → `No such entity`), and **unloading `module-bluez5-discover` aborts pulseaudio** on this image (`bluez5-util.c:2861`), so the watcher only sets the profile/default sink. Dock pogo pins are **charge-only**: [dock thread](https://forums.ubports.com/post/66624), [BT peripherals list](https://forums.ubports.com/post/66879), [postmarketOS Smart Tab M10 wiki (two BT devices, one A2DP/HSP sink)](https://wiki.postmarketos.org/wiki/Lenovo_Smart_Tab_M10_FHD_Plus_(lenovo-x606x)) |
-| **b** | Waydroid fullscreen | Waydroid opens as a narrow strip pinned to one side of the 1920x1200 panel. **Android is not at fault** — via `nsenter`, `wm size` → `Physical size: 1920x1161` with **no `Override size` line**, `wm density` → 240 (matching `ro.sf.lcd_density=240`), and `dumpsys window displays` shows `mBounds=Rect(0, 0 - 1920, 1161)` with `mWindowingMode=fullscreen`. The Wayland client is the **session** (`SDL_VIDEODRIVER=wayland`), which blits Android's framebuffer into an `xdg_toplevel`; **Lomiri sizes that window from the app's `.desktop` file**, and an app with no `X-Lomiri-Touch`/`X-Ubuntu-Touch` key is treated as unadapted and given the narrow **phone-aspect** window. Adding those keys plus `X-Lomiri-Supported-Orientations=portrait;landscape;` filled the screen **and restored the vanished drawer icon** — one missing key, two unrelated-looking symptoms. The old root unit is **removed**, not repaired: `waydroid shell` drives `lxc-attach`, which is refused on this kernel even as root (`same_ns: Permission denied - Failed to open 4(ns/user)`) while waydroid still exits 0 — so it logged `display set 1920x1200 @ 320dpi (was 'unknown')` ~2,880×/day and changed nothing. `nsenter --all --target <init pid> -- wm size` is the route that works; `adb` is not, because ARP to `192.168.240.112` is unanswered on this image. [lomiri-app-launch](https://gitlab.com/ubports/development/core/lomiri-app-launch), [Waydroid wiki](https://gitlab.com/waydroid/waydroid/-/wikis/home) |
+| **b** | Waydroid fullscreen | Waydroid opens as a narrow strip pinned to one side of the 1920x1200 panel. **Android is not at fault** — via `nsenter`, `wm size` → `Physical size: 1920x1161` with **no `Override size` line**, `wm density` → 240 (matching `ro.sf.lcd_density=240`), and `dumpsys window displays` shows `mBounds=Rect(0, 0 - 1920, 1161)` with `mWindowingMode=fullscreen`. The Wayland client is the **session** (`SDL_VIDEODRIVER=wayland`), which blits Android's framebuffer into an `xdg_toplevel`; **Lomiri sizes that window from the app's `.desktop` file**, and an app with no `X-Lomiri-Touch`/`X-Ubuntu-Touch` key is treated as unadapted and given the narrow **phone-aspect** window. Adding those keys plus `X-Lomiri-Supported-Orientations=portrait;landscape;` filled the screen **and restored the vanished drawer icon** — one missing key, two unrelated-looking symptoms. **Waydroid generates one `.desktop` file per installed Android app** (measured: 12, none with a touch key), so an app opened from its own icon — e.g. a browser installed through the waydroid helper — lands in the strip even after `Waydroid.desktop` is fixed. The fix patches **all** of them and installs `tx605l-waydroid-desktop.path`, which re-runs the patcher when waydroid rewrites that directory on an app-list sync. The patcher inserts the keys inside `[Desktop Entry]` only (each file ends with a `[Desktop Action app_settings]` block that must not receive them), skips files that are already correct so the re-trigger converges in one pass, and restores the directory's owner because rewriting as root would leave the icons root-owned and un-writable by waydroid's session. The old root unit is **removed**, not repaired: `waydroid shell` drives `lxc-attach`, which is refused on this kernel even as root (`same_ns: Permission denied - Failed to open 4(ns/user)`) while waydroid still exits 0 — so it logged `display set 1920x1200 @ 320dpi (was 'unknown')` ~2,880×/day and changed nothing. `nsenter --all --target <init pid> -- wm size` is the route that works; `adb` is not, because ARP to `192.168.240.112` is unanswered on this image. [lomiri-app-launch](https://gitlab.com/ubports/development/core/lomiri-app-launch), [Waydroid wiki](https://gitlab.com/waydroid/waydroid/-/wikis/home) |
 | **c** | Kernel log spam | binder/devnode `perm_denied` audit flood (~1000/s) from the halium container; quiet console via `kernel.printk`. Kernel sysctl docs: [kernel.org](https://www.kernel.org/doc/Documentation/sysctl/kernel.txt) |
 | **d** | SSH, key-only | No `sshd` in image; read-only rootfs blocks apt. Deploys **dropbear** (ARM64: Debian build + bundled libs; x86_64: musl-static): [dropbear](https://matt.ucc.asn.au/dropbear/), [Debian pkg](https://packages.debian.org/bullseye/dropbear-bin) |
 | **e** | adb, no login needed | adbd enabled **persistently** via Android properties (`persist.sys.usb.config`, `persist.adb.tcp.port=5555`): starts at boot, works with locked screen; over Wi‑Fi `adb connect <ip>:5555` — no Windows drivers: [adb docs](https://developer.android.com/tools/adb) |
@@ -86,6 +86,29 @@ sudo bash tx605l-fix/scripts/fix-tx605l.sh
   `waydroid0`/`veth` both `UP`, so `adb connect` returns *No route to host*.
   `waydroid -w container start` is **not** hung — it is the container
   supervisor, and the parent of `lxc-start` and `waydroid-sensord`.
+- **Finger taps are not mouse clicks in the terminal app** (and therefore never
+  reach a TUI run by `hc`). Measured across all three layers:
+  * `hc` (herdr-core) has **no mouse support at all** — its binary contains only
+    the *disable* forms (`\E[?1000l..\E[?1005l`) inside its terminal-reset
+    string, a pty capture of its UI emits **zero** `?1000h`, and `hc schema`
+    (its JSON API) has no mouse/click/tap field. It is keyboard/script-driven:
+    `hc ls/attach/keys/send`. Ask upstream: [herdr.dev](https://herdr.dev).
+  * The terminal app (**lomiri-terminal-app**, `QMLTermWidget`) *can* do mouse —
+    it forwards real mouse events (`simulateMousePress`) and implements the
+    reporting (`sendMouseEvent`, `programUsesMouse`) — but its touch gestures are
+    **keyboard-mapped by design**: tap = Tab (options Disabled/Tab/Paste),
+    one-finger swipe = **Up/Down keys**, two-finger swipe = mouse wheel. There is
+    **no tap→click**, and the QML sits on the read-only rootfs, so it cannot be
+    patched. A one-finger swipe sending Up/Down in a shell is exactly the
+    "it only scrolls my history" behaviour.
+  * Settings live in `~/.config/terminal.ubports/terminal.ubports.conf`
+    (persistent) — stock values are already the useful ones.
+  * What does work: **a Bluetooth mouse** (real mouse events reach programs run
+    in a plain shell — not hc's own UI); and running the mouse-aware program
+    over ssh from **Termux inside Waydroid**, which implements DECSET
+    1000/1002/1006 and turns taps/drags into SGR mouse reports (caveats: an app
+    requesting only 1003 gets nothing, and long-press is selection, not
+    right-click).
 - **Battery:** airplane mode when the tablet is parked is the single biggest
   win reported for this model (~5 days per charge):
   [thread](https://forums.ubports.com/post/79806). Desktop mode drains faster
@@ -151,6 +174,10 @@ pactl get-default-sink                        # a: that bluez sink (dock connect
 journalctl -t tx605l-dock-audio -n 20         # a: watcher actions
 grep X-Lomiri-Touch ~/.local/share/applications/Waydroid.desktop
                                               # b: present (this is what makes the window full-size)
+grep -l '^X-Lomiri-Touch=true' ~/.local/share/applications/waydroid.*.desktop | wc -l
+                                              # b: all per-app entries (Browser, Settings, ...) are covered
+systemctl is-active tx605l-waydroid-desktop.path
+                                              # b: active — re-applies the keys after an app-list sync
 lomiri-app-launch Waydroid                    # b: fills the panel, not a strip on one side
 ls /etc/systemd/system/tx605l-waydroid.service
                                               # b: "No such file" — the geometry unit is retired
@@ -179,9 +206,15 @@ sudo rm -rf /home/phablet/.local/share/tx605l
 pkill -u phablet -f 'dock-audio-watch.sh'
 sudo systemctl daemon-reload
 sudo systemctl unmask console-setup.service    # h: restore the stock unit
+sudo systemctl disable --now tx605l-waydroid-desktop.path \
+                            tx605l-waydroid-desktop.service
+sudo rm -f /etc/systemd/system/tx605l-waydroid-desktop.{path,service} \
+           /home/phablet/.local/share/tx605l/bin/waydroid-desktop-fix.sh
 mv /home/phablet/.local/share/applications/Waydroid.desktop.tx605l-bak \
    /home/phablet/.local/share/applications/Waydroid.desktop
                                               # b: stock .desktop entry (window goes back to a strip)
+                                              #    per-app entries keep the keys; waydroid rewrites
+                                              #    them on the next app-list sync
 sudo umount /etc/sudoers.d                     # i: end passwordless sudo immediately
 rm -rf /home/phablet/.local/share/tx605l/sudoers.d   # i: and the source dir
 ```
