@@ -1,5 +1,5 @@
 #!/bin/bash
-# fix-tx605l.sh v19 — selectable, idempotent fixes for the Lenovo Tab M10
+# fix-tx605l.sh v20 — selectable, idempotent fixes for the Lenovo Tab M10
 # (TB-X605L/F) running Ubuntu Touch (halium port).
 #
 # Usage:
@@ -98,6 +98,22 @@
 #     The file lives in /userdata (writable, persistent).
 #     Ref: https://github.com/bluez/bluez/blob/5.72/profiles/input/device.c
 #          https://github.com/bluez/bluez/blob/5.72/profiles/input/manager.c
+#  k) Bluetooth pairing reset helper. lomiri-system-settings registers its
+#     pairing agent with bluez at startup; when a previous Settings instance
+#     left a stale registration, bluez answers "Already Exists" and Settings
+#     logs "Failed to register our agent with BlueZ". Without a working agent
+#     bluez has nowhere to ask for a pairing code, so every pairing attempt
+#     fails ("Authentication Failed" / "Page Timeout") even though the device
+#     is in pairing mode. Measured 2026-12-08: a ThinkPad mouse could not be
+#     (re)paired for this reason. This fix installs a root-run helper,
+#     tx605l-bt-reset (in $PREFIX/bin), that restarts bluetooth.service,
+#     which drops ALL agent registrations (measured: the "Already Exists"
+#     error disappears after the restart). Run it whenever a device refuses
+#     to pair, then re-open Settings > Bluetooth. It does not change any
+#     persistent state. NOTE: restarting bluetooth briefly drops connected
+#     BT devices (dock audio, paired mouse/keyboard); they reconnect on
+#     their own. Do not relaunch Settings from this helper: a root-launched
+#     GUI app has no display/session and is useless.
 #
 # Known but deliberately NOT applied (decided 2026-12-05):
 #   - Wi-Fi powersave is ON (`iw dev wlan0 get power_save`). Turning it off
@@ -153,11 +169,12 @@ DESC_g="Apps from an apps.txt list (OpenStore click packages)"
 DESC_h="Mask console-setup.service (fails every boot on a read-only rootfs)"
 DESC_i="Passwordless sudo, temporary (bind mount; gone at reboot)"
 DESC_j="Bluetooth HID mouse/keyboard without pairing (ClassicBondedOnly=false)"
+DESC_k="Bluetooth pairing reset helper (tx605l-bt-reset; fixes stale pairing agent)"
 
 MODE=ask; SEL=""
 while [ $# -gt 0 ]; do
     case $1 in
-        --list)  for k in a b c d e f g h i j; do eval echo " $k  \${DESC_$k}"; done; exit 0 ;;
+        --list)  for k in a b c d e f g h i j k; do eval echo " $k  \${DESC_$k}"; done; exit 0 ;;
         --all)   MODE=all ;;
         --only)  MODE=only; SEL=${2:-}; shift ;;
         -h|--help) sed -n '/^# fix-tx605l/,/^set -u/p' "$0"; exit 0 ;;
@@ -1136,12 +1153,56 @@ EOF
     log "     sudo systemctl disable --now tx605l-bt-mouse.service"
 }
 
+# ---------------------------------------------------------------- fix k ---
+# Helper for a lomiri-system-settings/bluez quirk, not a persistent unit.
+# When Settings starts it registers its pairing agent with bluez; if a
+# previous Settings instance left a stale registration behind, bluez
+# answers "Already Exists" and Settings logs:
+#     Failed to register our agent with BlueZ: "Already Exists"
+# Without a working agent bluez cannot ask for a pairing code, so every
+# pairing attempt fails ("Authentication Failed"/"Page Timeout") even when
+# the device is in pairing mode. Measured 2026-12-08: restarting
+# bluetooth.service clears the stale registration (bluez drops ALL agent
+# registrations when it exits) and pairing works again.
+# Installed to $PREFIX/bin so it is persistent; run it by hand when a
+# device refuses to pair. Nothing persistent is changed by running it.
+# NOTE: the bluetooth restart briefly drops connected BT devices (dock
+# audio, mouse, keyboard); they reconnect on their own.
+fix_k() {
+    get_prefix
+    local bin="$PREFIX/bin/tx605l-bt-reset.sh"
+
+    cat > "$bin" <<'EOF'
+#!/bin/sh
+# tx605l-bt-reset: recover Bluetooth pairing when lomiri-system-settings'
+# pairing agent registration is stale (bluez: "Already Exists").
+# Restarts bluetooth.service, which drops all agent registrations, so the
+# next Settings instance can register its pairing agent cleanly.
+# Run as root. Connected BT devices reconnect on their own.
+set -u
+
+echo "[tx605l-bt-reset] restarting bluetooth.service ..."
+systemctl restart bluetooth.service 2>/dev/null \
+    || { echo "[tx605l-bt-reset] ERROR: restart of bluetooth.service failed" >&2; exit 1; }
+
+echo "[tx605l-bt-reset] done. Open System Settings > Bluetooth and retry pairing;"
+echo "[tx605l-bt-reset] the PIN/passkey dialog should now appear."
+echo "[tx605l-bt-reset] (connected BT devices may take ~20 s to reconnect)"
+EOF
+
+    chmod 755 "$bin"
+    log "k) installed $bin"
+    log "   run it whenever a Bluetooth device refuses to pair (stale agent:"
+    log "   'Failed to register our agent with BlueZ: Already Exists')."
+    log "   It restarts bluetooth only; nothing persistent is changed."
+}
+
 # ---------------------------------------------------------------- runner ---
-ALL="a b c d e f g h i j"
+ALL="a b c d e f g h i j k"
 
 print_menu() {
     echo "Available fixes:"
-    for k in a b c d e f g h i j; do
+    for k in a b c d e f g h i j k; do
         eval desc=\$DESC_$k
         echo "  $k)  $desc"
     done

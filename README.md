@@ -24,10 +24,11 @@ g  Apps from an apps.txt list (OpenStore click packages)
 h  Mask console-setup.service (fails every boot on a read-only rootfs)
 i  Passwordless sudo, temporary (bind mount; gone at reboot)
 j  Bluetooth HID mouse/keyboard without pairing (ClassicBondedOnly=false)
+k  Bluetooth pairing reset helper (tx605l-bt-reset; fixes stale pairing agent)
 ```
 
 ```sh
-sudo bash fix-tx605l.sh              # interactive menu — pick a..j
+sudo bash fix-tx605l.sh              # interactive menu — pick a..k
 sudo bash fix-tx605l.sh --only a,b   # non-interactive selection
 sudo bash fix-tx605l.sh --all
 sudo bash fix-tx605l.sh --list
@@ -60,6 +61,7 @@ sudo bash tx605l-fix/scripts/fix-tx605l.sh
 | **h** | Mask `console-setup.service` | Generic to **every** Ubuntu Touch device, not just this one: the rootfs is read-only, so `setupcon` cannot cache its keymap and the unit exits 1 on **every boot** (`cannot create /etc/console-setup/cached_UTF-8_del.kmap.gz: Read-only file system`). Measured here: it is the **only** failed unit on the image, which makes `systemctl --failed` useless as a health check. Nothing `Requires=` it (only `multi-user.target` wants it) and a touch device with no physical console does not use a console keymap, so masking is safe. Reversible with `systemctl unmask console-setup.service`; the mask symlink lives in `/etc/systemd/system`, a persistent bind mount |
 | **i** | Passwordless sudo, temporary | This image's sudo demands a password from a real tty — `sudo -n true` fails — so scripted root work stops dead. `/etc` is the **read-only rootfs**, so writing `/etc/sudoers.d/90-nopasswd` directly fails (`Read-only file system`); a **bind mount** changes the mount table, not the filesystem, so it works. Measured: the mounted directory **and** the file inside it must both be `root:root`, because sudo checks the ownership of `/etc/sudoers.d` (`is owned by uid 32011, should be 0`), and the drop-in's name must contain **no dot** — sudo silently skips `sudoers.d` entries with `.` or `~`. **Temporary by design**: `/etc/sudoers.d` is not one of this image's persistent bind mounts, so a reboot clears it and password sudo returns. The script mounts first, **then** runs `visudo -c`, and unmounts if validation fails — so a bad sudoers file can never be left in place — and it refuses outright when `visudo` is missing. Undo: `sudo umount /etc/sudoers.d` |
 | **j** | Bluetooth HID without bonding | bluez 5.72's input profile defaults to `ClassicBondedOnly=true` (`profiles/input/manager.c`) and **rejects every HID connection from an unbonded device** — measured with a ThinkPad BT mouse: `Rejected connection from !bonded device` (`hidp_add_connection`, `profiles/input/device.c`), no `/dev/input` node, pointer dead. The knob is `[General] ClassicBondedOnly` in `/etc/bluetooth/input.conf`, read once at bluetoothd startup (no D-Bus setter), but that directory is read-only **and** not a persistent bind mount here. Fix: a generated `input.conf` lives in `/userdata/system-data/etc/bluetooth/` (writable + persistent) and a oneshot unit `tx605l-bt-mouse.service`, ordered `Before=bluetooth.service`, bind-mounts it over the read-only path — the same `/etc/systemd/system` persistence route as every other unit. A `bluetooth.service` drop-in would **not** work: the shipped unit runs `ProtectSystem=strict`, hiding any mount made inside its namespace. Verified: mouse connects, `event7`/`mouse0` appear, pointer + clicks work. **Security note:** unbonded HID devices may connect after this — that is the point (mice that never pair), but it widens the attack surface. Undo: `sudo systemctl disable --now tx605l-bt-mouse.service && sudo rm /etc/systemd/system/tx605l-bt-mouse.service`. Refs: [bluez input/device.c](https://github.com/bluez/bluez/blob/5.72/profiles/input/device.c), [bluez input/manager.c](https://github.com/bluez/bluez/blob/5.72/profiles/input/manager.c) |
+| **k** | Bluetooth pairing reset helper | `lomiri-system-settings` registers its Bluetooth **pairing agent** with bluez at startup. When a previous Settings instance leaves a stale registration behind, bluez answers `"Already Exists"` and Settings logs `Failed to register our agent with BlueZ: "Already Exists"` — with no working agent, bluez has nowhere to ask for a pairing code, so **every pairing attempt fails** (`Authentication Failed` / `Page Timeout`) even though the device is in pairing mode. Measured 2026-12-08: a ThinkPad mouse could not be (re)paired for exactly this reason while a Samsung BT keyboard paired fine through the indicator's agent path. Fix: a root-run helper `tx605l-bt-reset` (installed to `~phablet/.local/share/tx605l/bin/`, persistent) that simply **restarts `bluetooth.service`** — measured: bluez drops **all** agent registrations when it exits, the stale slot is cleared, and pairing works again. Run it whenever a device refuses to pair, then re-open Settings > Bluetooth. It changes nothing persistent; connected BT devices (dock, mouse, keyboard) reconnect on their own (~20 s). Do **not** relaunch Settings from the helper: a root-launched GUI app has no display/session. Ref: [lomiri-system-settings bluetooth plugin](https://gitlab.com/ubports/development/core/lomiri-system-settings) (`plugins/bluetooth/bluetooth.cpp` — agent registration at `DBUS_ADAPTER_AGENT_PATH`) |
 
 ## Other known X605L quirks (not fixable from the container — FYI)
 
@@ -201,6 +203,8 @@ systemctl is-enabled tx605l-bt-mouse.service  # j: enabled (mount re-applies at 
 findmnt /etc/bluetooth/input.conf             # j: bound from /userdata/system-data/...
 grep ClassicBondedOnly /etc/bluetooth/input.conf  # j: =false
 grep -A6 ThinkPad /proc/bus/input/devices     # j: mouse HID node (eventN) present
+ls ~/.local/share/tx605l/bin/tx605l-bt-reset.sh  # k: helper present
+sudo sh ~/.local/share/tx605l/bin/tx605l-bt-reset.sh  # k: run when a device refuses to pair
 ```
 
 ## Uninstall
@@ -228,4 +232,5 @@ sudo rm -f /etc/systemd/system/tx605l-bt-mouse.service # j: and remove the unit
 sudo umount /etc/bluetooth/input.conf          # j: unbind the generated input.conf
 sudo rm -rf /userdata/system-data/etc/bluetooth  # j: and the generated file
 sudo systemctl restart bluetooth               # j: back to stock ClassicBondedOnly=true
+rm -f ~/.local/share/tx605l/bin/tx605l-bt-reset.sh  # k: remove the pairing-reset helper
 ```
