@@ -23,10 +23,11 @@ f  herdr-core (persistent terminals/agents, reachable over ssh)
 g  Apps from an apps.txt list (OpenStore click packages)
 h  Mask console-setup.service (fails every boot on a read-only rootfs)
 i  Passwordless sudo, temporary (bind mount; gone at reboot)
+j  Bluetooth HID mouse/keyboard without pairing (ClassicBondedOnly=false)
 ```
 
 ```sh
-sudo bash fix-tx605l.sh              # interactive menu — pick a..i
+sudo bash fix-tx605l.sh              # interactive menu — pick a..j
 sudo bash fix-tx605l.sh --only a,b   # non-interactive selection
 sudo bash fix-tx605l.sh --all
 sudo bash fix-tx605l.sh --list
@@ -58,6 +59,7 @@ sudo bash tx605l-fix/scripts/fix-tx605l.sh
 | **g** | Apps from `apps.txt` | A `requirements.txt`-style list of OpenStore packages the script installs/verifies. There is **no OpenStore CLI** on this image and **no `pkcon`** (packagekit is present but only ships the apt backend), so neither is scriptable — instead it talks to the store's own public JSON API (`https://open-store.io/api/v4`), the same one the OpenStore app uses: resolve → download → **verify sha512** → `click install --all-users --allow-unauthenticated`. Measured: a 24.04 device has **no `noble` channel** in the store; every app installed here resolves to **`focal`** with arch `arm64` (or `all`), and that selector reproduced all six installed versions exactly. `/opt/click.ubuntu.com` is a persistent bind mount, so installs survive reboots. Optional `id@version` pins; comments with `#`. Put your own `apps.txt` beside the script — **the gist ships no list** |
 | **h** | Mask `console-setup.service` | Generic to **every** Ubuntu Touch device, not just this one: the rootfs is read-only, so `setupcon` cannot cache its keymap and the unit exits 1 on **every boot** (`cannot create /etc/console-setup/cached_UTF-8_del.kmap.gz: Read-only file system`). Measured here: it is the **only** failed unit on the image, which makes `systemctl --failed` useless as a health check. Nothing `Requires=` it (only `multi-user.target` wants it) and a touch device with no physical console does not use a console keymap, so masking is safe. Reversible with `systemctl unmask console-setup.service`; the mask symlink lives in `/etc/systemd/system`, a persistent bind mount |
 | **i** | Passwordless sudo, temporary | This image's sudo demands a password from a real tty — `sudo -n true` fails — so scripted root work stops dead. `/etc` is the **read-only rootfs**, so writing `/etc/sudoers.d/90-nopasswd` directly fails (`Read-only file system`); a **bind mount** changes the mount table, not the filesystem, so it works. Measured: the mounted directory **and** the file inside it must both be `root:root`, because sudo checks the ownership of `/etc/sudoers.d` (`is owned by uid 32011, should be 0`), and the drop-in's name must contain **no dot** — sudo silently skips `sudoers.d` entries with `.` or `~`. **Temporary by design**: `/etc/sudoers.d` is not one of this image's persistent bind mounts, so a reboot clears it and password sudo returns. The script mounts first, **then** runs `visudo -c`, and unmounts if validation fails — so a bad sudoers file can never be left in place — and it refuses outright when `visudo` is missing. Undo: `sudo umount /etc/sudoers.d` |
+| **j** | Bluetooth HID without bonding | bluez 5.72's input profile defaults to `ClassicBondedOnly=true` (`profiles/input/manager.c`) and **rejects every HID connection from an unbonded device** — measured with a ThinkPad BT mouse: `Rejected connection from !bonded device` (`hidp_add_connection`, `profiles/input/device.c`), no `/dev/input` node, pointer dead. The knob is `[General] ClassicBondedOnly` in `/etc/bluetooth/input.conf`, read once at bluetoothd startup (no D-Bus setter), but that directory is read-only **and** not a persistent bind mount here. Fix: a generated `input.conf` lives in `/userdata/system-data/etc/bluetooth/` (writable + persistent) and a oneshot unit `tx605l-bt-mouse.service`, ordered `Before=bluetooth.service`, bind-mounts it over the read-only path — the same `/etc/systemd/system` persistence route as every other unit. A `bluetooth.service` drop-in would **not** work: the shipped unit runs `ProtectSystem=strict`, hiding any mount made inside its namespace. Verified: mouse connects, `event7`/`mouse0` appear, pointer + clicks work. **Security note:** unbonded HID devices may connect after this — that is the point (mice that never pair), but it widens the attack surface. Undo: `sudo systemctl disable --now tx605l-bt-mouse.service && sudo rm /etc/systemd/system/tx605l-bt-mouse.service`. Refs: [bluez input/device.c](https://github.com/bluez/bluez/blob/5.72/profiles/input/device.c), [bluez input/manager.c](https://github.com/bluez/bluez/blob/5.72/profiles/input/manager.c) |
 
 ## Other known X605L quirks (not fixable from the container — FYI)
 
@@ -195,6 +197,10 @@ hc machine ls                                 # f: from the PC, tablet listed + 
 hc exec --on <tablet-name> /bin/echo ok       # f: round trip
 systemctl is-enabled console-setup.service    # h: masked
 systemctl list-units --failed --no-pager      # h: no loaded units listed
+systemctl is-enabled tx605l-bt-mouse.service  # j: enabled (mount re-applies at boot)
+findmnt /etc/bluetooth/input.conf             # j: bound from /userdata/system-data/...
+grep ClassicBondedOnly /etc/bluetooth/input.conf  # j: =false
+grep -A6 ThinkPad /proc/bus/input/devices     # j: mouse HID node (eventN) present
 ```
 
 ## Uninstall
@@ -217,4 +223,9 @@ mv /home/phablet/.local/share/applications/Waydroid.desktop.tx605l-bak \
                                               #    them on the next app-list sync
 sudo umount /etc/sudoers.d                     # i: end passwordless sudo immediately
 rm -rf /home/phablet/.local/share/tx605l/sudoers.d   # i: and the source dir
+sudo systemctl disable --now tx605l-bt-mouse.service   # j: stop the HID override at boot
+sudo rm -f /etc/systemd/system/tx605l-bt-mouse.service # j: and remove the unit
+sudo umount /etc/bluetooth/input.conf          # j: unbind the generated input.conf
+sudo rm -rf /userdata/system-data/etc/bluetooth  # j: and the generated file
+sudo systemctl restart bluetooth               # j: back to stock ClassicBondedOnly=true
 ```

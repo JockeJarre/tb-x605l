@@ -1,5 +1,5 @@
 #!/bin/bash
-# fix-tx605l.sh v18 — selectable, idempotent fixes for the Lenovo Tab M10
+# fix-tx605l.sh v19 — selectable, idempotent fixes for the Lenovo Tab M10
 # (TB-X605L/F) running Ubuntu Touch (halium port).
 #
 # Usage:
@@ -85,6 +85,19 @@
 #     directory ("is owned by uid 32011, should be 0"), and the file name must
 #     contain no dot - sudo silently ignores sudoers.d entries with '.' or '~'.
 #     Undo: sudo umount /etc/sudoers.d
+#  j) Bluetooth HID (mouse/keyboard) without pairing. bluez 5.72's input
+#     profile defaults to ClassicBondedOnly=true and rejects every HID
+#     connection from a device it has not bonded: measured here, a ThinkPad
+#     BT mouse got "Rejected connection from !bonded device"
+#     (profiles/input/device.c hidp_add_connection) and never became a
+#     pointer. The gate is configurable in [General] ClassicBondedOnly of
+#     /etc/bluetooth/input.conf, but that directory is read-only here and
+#     is NOT one of the persistent bind mounts, so the file cannot just be
+#     edited. A oneshot unit bind-mounts a generated input.conf over it,
+#     ordered Before=bluetooth.service so bluetoothd reads it at startup.
+#     The file lives in /userdata (writable, persistent).
+#     Ref: https://github.com/bluez/bluez/blob/5.72/profiles/input/device.c
+#          https://github.com/bluez/bluez/blob/5.72/profiles/input/manager.c
 #
 # Known but deliberately NOT applied (decided 2026-12-05):
 #   - Wi-Fi powersave is ON (`iw dev wlan0 get power_save`). Turning it off
@@ -139,11 +152,12 @@ DESC_f="herdr-core (persistent terminals/agents, reachable over ssh)"
 DESC_g="Apps from an apps.txt list (OpenStore click packages)"
 DESC_h="Mask console-setup.service (fails every boot on a read-only rootfs)"
 DESC_i="Passwordless sudo, temporary (bind mount; gone at reboot)"
+DESC_j="Bluetooth HID mouse/keyboard without pairing (ClassicBondedOnly=false)"
 
 MODE=ask; SEL=""
 while [ $# -gt 0 ]; do
     case $1 in
-        --list)  for k in a b c d e f g h i; do eval echo " $k  \${DESC_$k}"; done; exit 0 ;;
+        --list)  for k in a b c d e f g h i j; do eval echo " $k  \${DESC_$k}"; done; exit 0 ;;
         --all)   MODE=all ;;
         --only)  MODE=only; SEL=${2:-}; shift ;;
         -h|--help) sed -n '/^# fix-tx605l/,/^set -u/p' "$0"; exit 0 ;;
@@ -1026,12 +1040,108 @@ fix_i() {
     log "   undo now:  sudo umount /etc/sudoers.d"
 }
 
+# ---------------------------------------------------------------- fix j ----
+# bluez 5.72 ships ClassicBondedOnly=true (profiles/input/manager.c): the
+# input profile REJECTS every HID connection from a device that is not
+# bonded. Measured on this tablet with a ThinkPad Bluetooth Laser Mouse:
+# pairing never completes on the virtual hci0 adapter, and bluez logs
+#     Rejected connection from !bonded device /org/bluez/hci0/dev_F0_65_...
+# (profiles/input/device.c hidp_add_connection), so no /dev/input event node
+# is ever created and the pointer does not move. The same flag also blocks
+# auto-reconnect for unbonded devices (device.c input_device_enter_reconnect_mode).
+#
+# The knob is [General] ClassicBondedOnly in /etc/bluetooth/input.conf, read
+# once by bluetoothd at startup (not exposed over D-Bus). But /etc/bluetooth
+# is on the read-only rootfs AND is not one of the persistent bind mounts, so
+# editing it directly is impossible and would not survive a reboot anyway.
+#
+# Mechanism: write the file to /userdata/system-data/etc/bluetooth/input.conf
+# (writable + persistent userdata mount) and bind-mount it over
+# /etc/bluetooth/input.conf. A oneshot unit ordered Before=bluetooth.service
+# installs the mount before bluetoothd reads it. A bluetooth.service drop-in
+# would NOT work: the shipped unit sets ProtectSystem=strict, so a mount
+# created inside its namespace is invisible to it. /etc/systemd/system is a
+# persistent bind mount here (the same route as every other unit), so the
+# unit survives reboots.
+#
+# Security note: ClassicBondedOnly=false lets HID devices connect without a
+# bond/pairing. That is the whole point (mice that never pair), but it widens
+# the attack surface to any HID device in range. Undo:
+#     sudo systemctl disable --now tx605l-bt-mouse.service
+#     sudo rm /etc/systemd/system/tx605l-bt-mouse.service
+#     sudo rm -r /userdata/system-data/etc/bluetooth
+fix_j() {
+    local conf_dir=/userdata/system-data/etc/bluetooth
+    local conf="$conf_dir/input.conf"
+    local unit=/etc/systemd/system/tx605l-bt-mouse.service
+
+    # already applied? the unit file is the source of truth.
+    if [ -f "$unit" ] && grep -q "ClassicBondedOnly=false" "$conf" 2>/dev/null; then
+        log "j) already active (tx605l-bt-mouse.service installed)"
+        log "   undo with:  sudo systemctl disable --now tx605l-bt-mouse.service"
+        return 0
+    fi
+
+    mkdir -p "$conf_dir" || { log "  ! cannot create $conf_dir"; return 1; }
+    # Start from the shipped file when readable so any future bluez keys
+    # keep their defaults; fall back to the minimal override.
+    if [ -r /etc/bluetooth/input.conf ]; then
+        cp /etc/bluetooth/input.conf "$conf" || { log "  ! cannot write $conf"; return 1; }
+    else
+        printf '# generated by fix-tx605l.sh (fix j)\n' > "$conf" || return 1
+    fi
+    printf 'ClassicBondedOnly=false\n' >> "$conf"
+    # manager.c parses [General] keys case-insensitively via g_key_file; one
+    # assignment is enough. Make sure it is inside the [General] section:
+    if ! grep -q '^\[General\]' "$conf"; then
+        sed -i '1i [General]' "$conf"
+    fi
+
+    cat > "$unit" <<'EOF'
+[Unit]
+Description=TX605L: allow Bluetooth HID (mouse/keyboard) before bonding
+DefaultDependencies=no
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'mount --bind /userdata/system-data/etc/bluetooth/input.conf /etc/bluetooth/input.conf'
+ExecStop=/bin/sh -c 'umount /etc/bluetooth/input.conf'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    # /etc/systemd/system is a persistent bind mount on this image; if it is
+    # not writable we have nowhere durable to put the unit.
+    if ! [ -d /etc/systemd/system ] || ! [ -w /etc/systemd/system ]; then
+        log "  ! /etc/systemd/system is not writable — cannot install the unit"
+        return 1
+    fi
+
+    systemctl daemon-reload 2>/dev/null
+    systemctl enable tx605l-bt-mouse.service >/dev/null 2>&1 \
+        || log "  NOTE: 'systemctl enable' failed — unit will not start at boot"
+    systemctl start tx605l-bt-mouse.service >/dev/null 2>&1 \
+        || log "  NOTE: starting the unit failed; is $conf readable?"
+
+    # apply now without waiting for a reboot: bluetoothd must re-read the file.
+    if systemctl is-active bluetooth >/dev/null 2>&1; then
+        systemctl restart bluetooth >/dev/null 2>&1 \
+            || log "  NOTE: restart of bluetooth.service failed"
+    fi
+    log "j) Bluetooth HID: ClassicBondedOnly=false installed (survives reboot)"
+    log "   security note: unbonded HID devices may now connect; undo with"
+    log "     sudo systemctl disable --now tx605l-bt-mouse.service"
+}
+
 # ---------------------------------------------------------------- runner ---
-ALL="a b c d e f g h i"
+ALL="a b c d e f g h i j"
 
 print_menu() {
     echo "Available fixes:"
-    for k in a b c d e f g h i; do
+    for k in a b c d e f g h i j; do
         eval desc=\$DESC_$k
         echo "  $k)  $desc"
     done
